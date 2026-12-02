@@ -1,0 +1,152 @@
+name: "KilnVM Sync Lab & Image"
+description: "Sync declarative kiln.yaml interactive CLI labs and public container images to KilnVM on release or docs push."
+author: "KilnVM"
+branding:
+  icon: "terminal"
+  color: "orange"
+inputs:
+  api-key:
+    description: "Scoped KilnVM Bearer API key (kvm_live_...)"
+    required: true
+  project-id:
+    description: "Target KilnVM project ID (proj_...)"
+    required: true
+  kiln-yaml:
+    description: "Optional path to a declarative kiln.yaml lab file to sync"
+    required: false
+    default: ""
+  public-image:
+    description: "Optional public OCI image reference (for example ghcr.io/org/cli:v1.0.0) to rebuild"
+    required: false
+    default: ""
+  api-base:
+    description: "KilnVM API base URL"
+    required: false
+    default: "https://api.kilnvm.dev"
+outputs:
+  lab-url:
+    description: "Published KilnVM interactive lab URL (if kiln-yaml was synced)"
+    value: ${{ steps.sync.outputs.lab-url }}
+  lab-slug:
+    description: "Published KilnVM interactive lab slug (if kiln-yaml was synced)"
+    value: ${{ steps.sync.outputs.lab-slug }}
+  image-request-id:
+    description: "Custom image build request ID (if public-image was synced)"
+    value: ${{ steps.sync.outputs.image-request-id }}
+runs:
+  using: "composite"
+  steps:
+    - name: Sync KilnVM image and lab
+      id: sync
+      shell: bash
+      env:
+        INPUT_API_KEY: ${{ inputs.api-key }}
+        INPUT_PROJECT_ID: ${{ inputs.project-id }}
+        INPUT_KILN_YAML: ${{ inputs.kiln-yaml }}
+        INPUT_PUBLIC_IMAGE: ${{ inputs.public-image }}
+        INPUT_API_BASE: ${{ inputs.api-base }}
+      run: |
+        python3 - <<'PY'
+        import json
+        import os
+        import re
+        import sys
+        import urllib.error
+        import urllib.request
+        from pathlib import Path
+
+        api_key = os.environ.get("INPUT_API_KEY", "").strip()
+        project_id = os.environ.get("INPUT_PROJECT_ID", "").strip()
+        kiln_yaml_path = os.environ.get("INPUT_KILN_YAML", "").strip()
+        public_image = os.environ.get("INPUT_PUBLIC_IMAGE", "").strip()
+        api_base = os.environ.get("INPUT_API_BASE", "https://api.kilnvm.dev").strip().rstrip("/")
+        github_output = os.environ.get("GITHUB_OUTPUT", "").strip()
+
+        if api_key:
+            print(f"::add-mask::{api_key}", flush=True)
+
+        if not api_key:
+            print("::error::api-key input is required.", file=sys.stderr)
+            sys.exit(1)
+        if not re.fullmatch(r"proj_[a-f0-9]{24}", project_id):
+            print("::error::project-id must match proj_<24hex>.", file=sys.stderr)
+            sys.exit(1)
+        if not kiln_yaml_path and not public_image:
+            print("::error::Provide at least one of kiln-yaml or public-image.", file=sys.stderr)
+            sys.exit(1)
+
+        outputs = {"lab-url": "", "lab-slug": "", "image-request-id": ""}
+
+        def api_post(url: str, data: bytes, content_type: str) -> tuple[int, dict]:
+            req = urllib.request.Request(
+                url,
+                data=data,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": content_type,
+                    "User-Agent": "KilnVM-Sync-Action/1.0",
+                },
+                method="POST",
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    raw = resp.read().decode("utf-8", errors="replace")
+                    return resp.status, json.loads(raw) if raw.strip() else {}
+            except urllib.error.HTTPError as err:
+                raw = err.read().decode("utf-8", errors="replace")
+                try:
+                    parsed = json.loads(raw)
+                except json.JSONDecodeError:
+                    parsed = {"message": raw}
+                print(
+                    f"::error::KilnVM API HTTP {err.code} for {url}: {parsed.get('message') or raw}",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+
+        if public_image:
+            payload = json.dumps(
+                {"sourceType": "public_image", "sourceValue": public_image}
+            ).encode("utf-8")
+            status, img_resp = api_post(
+                f"{api_base}/api/projects/{project_id}/image-request",
+                payload,
+                "application/json",
+            )
+            req_obj = img_resp.get("request") if isinstance(img_resp.get("request"), dict) else {}
+            req_id = str(req_obj.get("id") or img_resp.get("requestId") or "")
+            outputs["image-request-id"] = req_id
+            print(
+                f"Queued KilnVM image build for {public_image} (HTTP {status}, request={req_id or 'ok'})",
+                flush=True,
+            )
+
+        if kiln_yaml_path:
+            yaml_file = Path(kiln_yaml_path)
+            if not yaml_file.is_file():
+                print(f"::error::kiln-yaml file not found: {kiln_yaml_path}", file=sys.stderr)
+                sys.exit(1)
+            raw_yaml = yaml_file.read_text(encoding="utf-8")
+            status, lab_resp = api_post(
+                f"{api_base}/api/projects/{project_id}/labs/sync",
+                raw_yaml.encode("utf-8"),
+                "text/yaml",
+            )
+            lab_obj = lab_resp.get("lab") if isinstance(lab_resp.get("lab"), dict) else {}
+            lab_url = str(lab_resp.get("labUrl") or lab_obj.get("labUrl") or "")
+            lab_slug = str(lab_obj.get("slug") or "")
+            outputs["lab-url"] = lab_url
+            outputs["lab-slug"] = lab_slug
+            mismatch = lab_resp.get("image_mismatch")
+            if isinstance(mismatch, dict) and mismatch.get("message"):
+                print(f"::warning::{mismatch['message']}", flush=True)
+            print(
+                f"Synced {kiln_yaml_path} -> {lab_url or lab_slug} (HTTP {status})",
+                flush=True,
+            )
+
+        if github_output:
+            with open(github_output, "a", encoding="utf-8") as fh:
+                for k, v in outputs.items():
+                    fh.write(f"{k}={v}\n")
+        PY
