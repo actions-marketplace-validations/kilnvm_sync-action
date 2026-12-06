@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-action:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Validate action.yml structure and error handling
+        run: |
+          python3 - <<'PY'
+          import os, subprocess, textwrap
+          txt = open("action.yml", encoding="utf-8").read()
+          assert 'using: "composite"' in txt
+          for inp in ("api-key:", "project-id:", "kiln-yaml:", "public-image:", "api-base:"):
+              assert inp in txt, f"Missing {inp}"
+          start = txt.index("python3 - <<'PY'\n") + len("python3 - <<'PY'\n")
+          end = txt.rindex("\n        PY")
+          script = textwrap.dedent(txt[start:end])
+          compile(script, "action.yml", "exec")
+          # Missing api-key must fail cleanly
+          r1 = subprocess.run(["python3", "-c", script], env={"PATH": os.environ["PATH"]}, capture_output=True, text=True)
+          assert r1.returncode != 0 and "api-key" in r1.stderr
+          # Bad project-id must fail cleanly
+          r2 = subprocess.run(["python3", "-c", script], env={"PATH": os.environ["PATH"], "INPUT_API_KEY": "kvm_live_test", "INPUT_PROJECT_ID": "bad"}, capture_output=True, text=True)
+          assert r2.returncode != 0 and "project-id" in r2.stderr
+          print("sync-action smoke tests passed")
+          PY

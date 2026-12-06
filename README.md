@@ -113,7 +113,7 @@ At least one of `kiln-yaml` or `public-image` must be supplied.
 
 ## Free Tier & Isolation
 
-Labs run in non-root (`uid=1000`) `linux/amd64` microVMs with outbound network egress disabled by default (`egress_allowlist: []`). KilnVM's Free forever tier includes 300 sessions per month, 2 concurrent sandboxes, and 1 custom Dockerfile environment with no credit card required ([kilnvm.dev/#pricing](https://kilnvm.dev/#pricing)).
+Labs run in non-root (`uid=1000`) `linux/amd64` microVMs with outbound network egress disabled by default (`egress_allowlist: []`). KilnVM's Free forever tier includes 100 sessions per month, 2 concurrent sandboxes, and 1 custom Dockerfile environment with no credit card required ([kilnvm.dev/#pricing](https://kilnvm.dev/#pricing)).
 
 ## License
 
